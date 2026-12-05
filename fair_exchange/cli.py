@@ -75,6 +75,63 @@ def main(argv=None) -> int:
     add("opens", cmd_opens, order={"required": True})
     add("scenario", cmd_scenario)
 
+    # -- physical cabinet / receiving desk ----------------------------------
+    add("cell-add", cmd_cell_add, cell={"required": True},
+        width={"default": "WIDE"}, tick={"type": int, "default": 0})
+    add("cell-width", cmd_cell_width, cell={"required": True},
+        width={"required": True}, tick={"type": int, "required": True})
+    add("cell-list", cmd_cell_list)
+    add("place", cmd_place, cell={"required": True}, order={"required": True},
+        party={"required": True}, ver={"type": int, "default": None},
+        kind={"default": "REAL"}, tick={"type": int, "required": True},
+        protect={"type": int, "default": None}, actor={"default": None})
+    add("pending-clear", cmd_pending_clear, cell={"required": True},
+        tick={"type": int, "required": True}, order={"default": None},
+        actor={"default": None})
+    add("clear", cmd_clear, cell={"required": True}, tick={"type": int, "required": True},
+        signoff_by={"required": True}, signoff_ref={"required": True},
+        order={"default": None}, actor={"default": None})
+    add("reconcile", cmd_reconcile, order={"required": True},
+        tick={"type": int, "required": True}, signoff_by={"required": True},
+        signoff_ref={"required": True})
+    add("disposition", cmd_disposition, order={"required": True},
+        tick={"type": int, "required": True})
+    add("cell-void", cmd_cell_void, cell={"required": True},
+        tick={"type": int, "required": True}, reason={"default": "receipt changed"})
+    add("cell-restore", cmd_cell_restore, cell={"required": True},
+        tick={"type": int, "required": True}, signoff_by={"required": True},
+        signoff_ref={"required": True})
+    add("relocate", cmd_relocate, src={"required": True}, dst={"required": True},
+        tick={"type": int, "required": True}, actor={"required": True},
+        note={"default": None})
+    add("return-packet", cmd_return_packet, cell={"required": True},
+        tick={"type": int, "required": True}, actor={"required": True},
+        note={"default": None})
+    add("handover", cmd_handover, cell={"required": True}, tick={"type": int, "required": True},
+        from_actor={"required": True}, to_actor={"required": True},
+        note={"default": None})
+    add("shift", cmd_shift, shift_id={"required": True}, staff={"required": True},
+        start={"type": int, "required": True}, end={"type": int, "required": True})
+    add("present", cmd_present, party={"required": True}, tick={"type": int, "required": True})
+    add("absent", cmd_absent, party={"required": True}, tick={"type": int, "required": True})
+    add("book-single", cmd_book_single, order={"required": True}, party={"required": True},
+        cell={"required": True}, tick={"type": int, "required": True},
+        protect={"type": int, "default": None})
+    add("deliver-single", cmd_deliver_single, reservation={"type": int, "required": True},
+        tick={"type": int, "required": True}, ver={"type": int, "default": None},
+        receipt_no={"default": None})
+    add("pair-window", cmd_pair_window, order={"required": True}, parties={"required": True},
+        start={"type": int, "required": True}, end={"type": int, "required": True},
+        tick={"type": int, "required": True}, cells={"type": int, "default": 2})
+    add("pair-fulfill", cmd_pair_fulfill, order={"required": True},
+        tick={"type": int, "required": True})
+    add("rebook", cmd_rebook, order={"required": True}, party={"required": True},
+        start={"type": int, "required": True}, end={"type": int, "required": True},
+        tick={"type": int, "required": True})
+    add("receipt", cmd_receipt, receipt_no={"required": True})
+    add("desk-summary", cmd_desk_summary, tick={"type": int, "required": True})
+    add("trace", cmd_trace, cell={"default": None}, receipt_no={"default": None})
+
     args = p.parse_args(argv)
     if args.cmd == "scenario":
         return args.func(args)
@@ -173,6 +230,132 @@ def cmd_opens(s: Session, a):
 
 def cmd_scenario(a):
     _print(replay_output())
+    return 0
+
+
+# -- physical cabinet / receiving desk handlers -----------------------------
+
+def cmd_cell_add(s: Session, a):
+    _print(s.warehouse.add_cell(a.cell, a.width, a.tick))
+    return 0
+
+
+def cmd_cell_width(s: Session, a):
+    _print(s.warehouse.set_width(a.cell, a.width, a.tick))
+    return 0
+
+
+def cmd_cell_list(s: Session, a):
+    _print({"cells": s.warehouse.cells(), "available_wide": s.warehouse.available_wide()})
+    return 0
+
+
+def cmd_place(s: Session, a):
+    _print(s.warehouse.place(a.cell, a.order, a.party, a.ver, a.kind, a.tick,
+                             protected_until=a.protect, actor=a.actor))
+    return 0
+
+
+def cmd_pending_clear(s: Session, a):
+    _print(s.warehouse.mark_pending_clear(a.cell, a.tick, actor=a.actor, order_id=a.order))
+    return 0
+
+
+def cmd_clear(s: Session, a):
+    _print(s.warehouse.clear(a.cell, a.tick, a.signoff_by, a.signoff_ref,
+                             order_id=a.order, actor=a.actor))
+    return 0
+
+
+def cmd_reconcile(s: Session, a):
+    _print(s.warehouse.reconcile(a.order, a.tick, a.signoff_by, a.signoff_ref))
+    return 0
+
+
+def cmd_disposition(s: Session, a):
+    _print(s.warehouse.disposition(a.order, a.tick))
+    return 0
+
+
+def cmd_cell_void(s: Session, a):
+    _print(s.warehouse.invalidate_clearance(a.cell, a.tick, a.reason))
+    return 0
+
+
+def cmd_cell_restore(s: Session, a):
+    _print(s.warehouse.restore_clearance(a.cell, a.tick, a.signoff_by, a.signoff_ref))
+    return 0
+
+
+def cmd_relocate(s: Session, a):
+    _print(s.warehouse.relocate(a.src, a.dst, a.tick, a.actor, a.note))
+    return 0
+
+
+def cmd_return_packet(s: Session, a):
+    _print(s.warehouse.return_packet(a.cell, a.tick, a.actor, a.note))
+    return 0
+
+
+def cmd_handover(s: Session, a):
+    _print(s.warehouse.handover(a.cell, a.tick, a.from_actor, a.to_actor, a.note))
+    return 0
+
+
+def cmd_shift(s: Session, a):
+    _print(s.intake.schedule_shift(a.shift_id, a.staff, a.start, a.end))
+    return 0
+
+
+def cmd_present(s: Session, a):
+    _print(s.intake.mark_present(a.party, a.tick))
+    return 0
+
+
+def cmd_absent(s: Session, a):
+    _print(s.intake.mark_absent(a.party, a.tick))
+    return 0
+
+
+def cmd_book_single(s: Session, a):
+    _print(s.intake.book_single(a.order, a.party, a.cell, a.tick, a.protect))
+    return 0
+
+
+def cmd_deliver_single(s: Session, a):
+    _print(s.intake.deliver_single(a.reservation, a.tick, a.ver, a.receipt_no))
+    return 0
+
+
+def cmd_pair_window(s: Session, a):
+    parties = [p.strip() for p in a.parties.split(",") if p.strip()]
+    _print(s.intake.request_pair_window(a.order, parties, a.start, a.end, a.tick,
+                                        n_cells=a.cells))
+    return 0
+
+
+def cmd_pair_fulfill(s: Session, a):
+    _print(s.intake.try_fulfill_pair(a.order, a.tick))
+    return 0
+
+
+def cmd_rebook(s: Session, a):
+    _print(s.intake.rebook_pair(a.order, a.party, a.start, a.end, a.tick))
+    return 0
+
+
+def cmd_receipt(s: Session, a):
+    _print(s.intake.receipt(a.receipt_no))
+    return 0
+
+
+def cmd_desk_summary(s: Session, a):
+    _print(s.intake.summary(a.tick))
+    return 0
+
+
+def cmd_trace(s: Session, a):
+    _print(s.trace(cell_id=a.cell, receipt_no=a.receipt_no))
     return 0
 
 

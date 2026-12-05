@@ -86,11 +86,61 @@
 
 `opens` 表只记真正完成的读取。
 
+## 物理柜位：过期 ≠ 清柜
+
+`fair_exchange/warehouse.py` 在逻辑仓之上加了**物理格位**。每个版本可放进一个有
+柜号的格子（`WIDE` 宽格可接新件 / `NARROW` 窄格不能），并假设格位编号稳定：
+
+* **权利过期不等于柜已清空。** `EXPIRED` 只表示没人还能 `claim`；原件可能仍在格
+  里。只有带**管理员清柜盘点签条**的 `clear()` 才把格子交回池子。
+* 清柜分 `PENDING`（待清）→ `CLEARED`（真实清柜，需 `signoff_by` + `signoff_ref`）
+  → `handover`（格位移交）三笔记录。
+* **演练封包**（`DRILL`）的移存 `relocate` / 退回 `return_packet` 各留操作记录。
+* `disposition(order, tick)` 给管理员对账：哪些格 `EMPTY_CLEARED`（真已回空）、
+  哪些 `STALE_OCCUPIED`（旧权失效但尚未交接）、`may_say_cabinet_empty` 是否可
+  据实说柜里没货。
+
+### 接货岗 `IntakeDesk`
+
+* `book_single` / `deliver_single`：只能预订**确为空且带实地清柜回单**的宽格；交付
+  时再校验一次。只改回单（`invalidate_clearance`）会让已约的单件**失去该格**；
+  即便恢复回单、再把格子改为 `NARROW`，格子仍空但**成对合同做不成**。
+* `request_pair_window` / `try_fulfill_pair`：成对时窗预留，到场时分配两格并各发
+  一张**收件号**；宽格不足则 `DEFERRED`（可续办，不静默丢弃）。
+* `rebook_pair`：延后预约**只能与本人**重新约（`is_present` 校验）。
+* `schedule_shift` / `shift_at`：人员换班排程；`summary` 汇总此刻实收、可成对者、
+  被旧案占住者与延后者。
+* 同一个 `book_/deliver_` 制度同时服务无竞争的旧案与当天的两位来客。
+
+`protected_until`：某件入柜后到该拍之前谁也无权挪走（`CELL_PROTECTED`）。
+
+### 按柜号/收件号重看
+
+`Session.trace(cell_id=..., receipt_no=...)` 同时给出格位事件、清柜、收件单，并
+回链到逻辑案的 `status` 与 `opens`（旧合同与曾经领取过的原件仍查得到）。
+
+```bash
+python3 -m fair_exchange.physical       # 物理柜位/清柜/接货全流程重放
+```
+
+| 子重放 | 要点 |
+|---|---|
+| `1_old_expiry_not_clearance` | 过期后旧权利 `REJECTED`，格仍 `STALE_OCCUPIED`，不可说柜空 |
+| `2_clearance_stagger` | 第 2 拍只回一格，第 4 拍第二格才回；此后方可说柜空 |
+| `3_drill_moves` | 演练封包移存/退回各留记录 |
+| `4_first_intake` | 真办成：两格 + 两收件号，第一笔交易落地 |
+| `5_receipt_void_and_narrow` | 改回单 → 已约格丢失；恢复 + 改窄 → 空但成对不成 |
+| `6_staggered_single` | 当班入柜、第 5 拍前 `CELL_PROTECTED` 不可挪 |
+| `7_yi_pair_appointment` | 宽格不足 → `DEFERRED`；仅本人在场可重约 |
+| `8_cabinet_after_intake` | 按柜号核完接货；过期未清旧件仍不可开新单 |
+
+
 ## 快速开始
 
 ```bash
-python3 -m unittest discover -s tests -v      # 22 个测试
+python3 -m unittest discover -s tests -v      # 45 个测试
 python3 -m fair_exchange.scenarios            # 四种政策/复联组合重放
+python3 -m fair_exchange.physical             # 物理柜位/清柜/接货全流程重放
 ```
 
 CLI（每一步可独立进程，天然可重启，状态落在 `--root` 的 `vault.db`）：
@@ -109,11 +159,45 @@ python3 -m fair_exchange.cli --root W ledger   --order o
 python3 -m fair_exchange.cli --root W opens    --order o
 ```
 
+物理柜位 / 接货（同样的分步可重启）。先走一笔真实成对交换，再放柜、清柜、对账：
+
+```bash
+python3 -m fair_exchange.cli --root W cell-add       --cell A --width WIDE --tick 0
+python3 -m fair_exchange.cli --root W cell-add       --cell B --width WIDE --tick 0
+python3 -m fair_exchange.cli --root W order          --order o --a jia --b yi --retention 10 --tick 1
+python3 -m fair_exchange.cli --root W deposit        --order o --party jia --text-file jia.txt --tick 1
+python3 -m fair_exchange.cli --root W deposit        --order o --party yi  --text-file yi.txt  --tick 1
+python3 -m fair_exchange.cli --root W policy         --order o --policy EARLY_LOCK --tick 2
+python3 -m fair_exchange.cli --root W delegate       --order o --party jia --tick 2
+python3 -m fair_exchange.cli --root W delegate       --order o --party yi  --tick 2   # 成对生效
+python3 -m fair_exchange.cli --root W place          --cell A --order o --party jia --ver 1 --kind REAL --tick 2
+python3 -m fair_exchange.cli --root W place          --cell B --order o --party yi  --ver 2 --kind REAL --tick 2
+python3 -m fair_exchange.cli --root W advance        --order o --tick 20             # 过了保留期 -> EXPIRED
+python3 -m fair_exchange.cli --root W disposition    --order o --tick 20             # 仍不可说柜空
+python3 -m fair_exchange.cli --root W pending-clear  --cell A --tick 30 --order o
+python3 -m fair_exchange.cli --root W clear          --cell A --tick 31 --signoff-by admin --signoff-ref INV-A
+python3 -m fair_exchange.cli --root W clear          --cell B --tick 31 --signoff-by admin --signoff-ref INV-B
+python3 -m fair_exchange.cli --root W reconcile      --order o --tick 31 --signoff-by admin --signoff-ref INV
+python3 -m fair_exchange.cli --root W present        --party jia --tick 32
+python3 -m fair_exchange.cli --root W present        --party yi  --tick 32
+python3 -m fair_exchange.cli --root W pair-window    --order new --parties jia,yi --start 32 --end 50 --tick 32
+python3 -m fair_exchange.cli --root W pair-fulfill   --order new --tick 32
+python3 -m fair_exchange.cli --root W desk-summary   --tick 32
+python3 -m fair_exchange.cli --root W trace          --cell A
+python3 -m fair_exchange.cli --root W trace          --receipt-no new-jia-R1
+```
+
+其余子命令：`cell-width`、`cell-list`、`cell-void`、`cell-restore`、`relocate`、
+`return-packet`、`handover`、`shift`、`absent`、`book-single`、`deliver-single`、
+`rebook`、`receipt`。
+
 ## 目录
 
 | 文件 | 职责 |
 |---|---|
 | `fair_exchange/vault.py` | 状态机、成对生效、凭证、开封校验、台账、查单 |
+| `fair_exchange/warehouse.py` | 物理格位、待清/真实清柜/格位移交、接货岗、收件号、换班 |
+| `fair_exchange/physical.py` | 物理柜位/清柜/接货全流程重放 |
 | `fair_exchange/terminal.py` | 各当事人私钥、封装、签名凭据、开封 |
 | `fair_exchange/crypto.py` | RSA-1024 / PKCS#1 v1.5（纯 Python，仅用于演示分离） |
 | `fair_exchange/seal.py` | 封包对称加密（HMAC-SHA256 流 + 标签） |

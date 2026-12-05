@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 from .terminal import Terminal
 from .vault import Vault, VaultError
+from .warehouse import IntakeDesk, Warehouse
 
 
 class Session:
@@ -22,6 +23,8 @@ class Session:
         os.makedirs(root, exist_ok=True)
         os.makedirs(os.path.join(root, "keys"), exist_ok=True)
         self.vault = Vault(os.path.join(root, "vault.db"))
+        self.warehouse = Warehouse(self.vault)
+        self.intake = IntakeDesk(self.warehouse)
 
     def close(self) -> None:
         self.vault.close()
@@ -160,3 +163,42 @@ class Session:
 
     def ledger(self, order_id: str) -> List[Dict]:
         return self.vault.ledger(order_id)
+
+    # -- physical cabinet ----------------------------------------------------
+
+    def open_case(self, order_id: str, party_a: str, party_b: str,
+                  retention_ticks: int, tick: int) -> None:
+        """Open an order *and* post both parties present at the desk."""
+        self.open_order(order_id, party_a, party_b, retention_ticks, tick)
+        self.intake.mark_present(party_a, tick)
+        self.intake.mark_present(party_b, tick)
+
+    def case_cells(self, order_id: str) -> Dict[str, Optional[str]]:
+        """Both versions' actual storage cells for a case (most recent placement
+        recorded per party, whether or not it is still occupied)."""
+        out: Dict[str, Optional[str]] = {}
+        for p in self.warehouse.placements(order_id):
+            if p["party"] is not None:
+                out[p["party"]] = p["cell_id"]
+        return out
+
+    def trace(self, cell_id: Optional[str] = None,
+              receipt_no: Optional[str] = None) -> Dict:
+        """Re-view a destination by cell number and/or receipt number, plus the
+        logical case (old contract / opens remain queryable)."""
+        out: Dict = {"warehouse": self.intake.trace(cell_id, receipt_no)}
+        order_id = None
+        if cell_id is not None:
+            order_id = self.warehouse.cell(cell_id)["order_id"]
+        if receipt_no is not None:
+            order_id = self.intake.receipt(receipt_no)["order_id"]
+        if order_id:
+            try:
+                out["case"] = {
+                    "status": self.status(order_id),
+                    "opens": self.vault.opens(order_id),
+                    "ledger_seq": len(self.vault.ledger(order_id)),
+                }
+            except VaultError:
+                pass
+        return out
